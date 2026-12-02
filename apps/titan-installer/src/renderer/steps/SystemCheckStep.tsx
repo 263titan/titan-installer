@@ -57,7 +57,7 @@ export function SystemCheckStep() {
           </div>
           <div style={styles.infoCard}>
             <div style={styles.infoLabel}>Disk Free</div>
-            <div style={styles.infoValue}>{systemCheck.diskFreeGB} GB</div>
+            <div style={styles.infoValue}>{systemCheck.diskFreeGB === null ? 'Not verified' : `${systemCheck.diskFreeGB} GB`}</div>
           </div>
           <div style={styles.infoCard}>
             <div style={styles.infoLabel}>Node.js</div>
