@@ -38,6 +38,7 @@ test("navigation uses exact URL origins rather than localhost prefix matching", 
   source ??= await readFile(sourcePath, "utf8");
   assert.match(source, /new URL\(url\)/);
   assert.match(source, /target\.origin === configuredDevOrigin/);
+  assert.match(source, /path\.resolve\(fileURLToPath\(target\)\) === expectedRenderer/);
   assert.doesNotMatch(source, /url\.startsWith\('http:\/\/localhost'\)/);
 });
 
