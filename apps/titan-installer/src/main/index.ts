@@ -5,6 +5,7 @@
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 import {
   app, BrowserWindow, ipcMain, session, shell, dialog,
+  type IpcMainInvokeEvent,
 } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -12,7 +13,41 @@ import os from 'os';
 import { createLogger, TITAN_VERSION } from '@titan/common';
 
 const log = createLogger('installer:main');
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Restrict privileged IPC to the top-level renderer owned by this window.
+ * File builds must originate from the packaged renderer entrypoint; dev builds
+ * must match the configured renderer origin exactly.
+ */
+function handleTrustedIpc(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: any[]) => unknown,
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Blocked IPC request from an untrusted frame");
+    }
+
+    let trusted = false;
+    try {
+      const senderUrl = new URL(event.senderFrame.url);
+      if (senderUrl.protocol === "file:") {
+        const expectedRenderer = path.resolve(path.join(__dirname, "../renderer/index.html"));
+        trusted = path.resolve(fileURLToPath(senderUrl)) === expectedRenderer;
+      } else if (process.env["ELECTRON_RENDERER_URL"]) {
+        const configuredUrl = new URL(process.env["ELECTRON_RENDERER_URL"]);
+        trusted = senderUrl.origin === configuredUrl.origin;
+      }
+    } catch {
+      trusted = false;
+    }
+
+    if (!trusted) throw new Error("Blocked IPC request from an untrusted origin");
+    return handler(event, ...args);
+  });
+}
 
 // â”€â”€ Installable components â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export interface InstallComponent {
@@ -281,11 +316,11 @@ async function createWindow(): Promise<BrowserWindow> {
 // â”€â”€ IPC handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function registerIpcHandlers(): void {
   // â”€â”€ Components â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:get-components', () => {
+  handleTrustedIpc('installer:get-components', () => {
     return { components: AVAILABLE_COMPONENTS };
   });
 
-  ipcMain.handle('installer:set-components', (_event, selected: Record<string, boolean>) => {
+  handleTrustedIpc('installer:set-components', (_event, selected: Record<string, boolean>) => {
     for (const comp of AVAILABLE_COMPONENTS) {
       if (!comp.required && comp.id in selected) {
         comp.selected = selected[comp.id]!;
@@ -295,12 +330,12 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ System check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:system-check', () => {
+  handleTrustedIpc('installer:system-check', () => {
     return performSystemCheck();
   });
 
   // â”€â”€ Installation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:get-install-dir', () => {
+  handleTrustedIpc('installer:get-install-dir', () => {
     if (process.platform === 'win32') {
       return path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
     } else if (process.platform === 'darwin') {
@@ -310,11 +345,11 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('installer:set-install-dir', (_event, dir: string) => {
+  handleTrustedIpc('installer:set-install-dir', (_event, dir: string) => {
     return { installDir: dir };
   });
 
-  ipcMain.handle('installer:choose-directory', async () => {
+  handleTrustedIpc('installer:choose-directory', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       title: 'Choose Installation Directory',
       properties: ['openDirectory', 'createDirectory'],
@@ -323,7 +358,7 @@ function registerIpcHandlers(): void {
     return { path: result.filePaths[0] };
   });
 
-  ipcMain.handle('installer:install', async (_event, { installDir }: { installDir: string }) => {
+  handleTrustedIpc('installer:install', async (_event, { installDir }: { installDir: string }) => {
     const components = AVAILABLE_COMPONENTS.filter(c => c.selected);
 
     const result = await installComponents(components, installDir, (progress) => {
@@ -334,7 +369,7 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ License â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:activate-license', async (_event, { licenseKey }: { licenseKey: string }) => {
+  handleTrustedIpc('installer:activate-license', async (_event, { licenseKey }: { licenseKey: string }) => {
     const result = await activateLicense(licenseKey);
     if (result.valid) {
       log.info('License activated', { licenseId: result.licenseId, type: result.type });
@@ -342,29 +377,29 @@ function registerIpcHandlers(): void {
     return result;
   });
 
-  ipcMain.handle('installer:skip-license', () => ({
+  handleTrustedIpc('installer:skip-license', () => ({
     valid: false, type: '', licenseId: '', expiresAt: '', seats: 0,
     error: 'Trial activation is unavailable until a trusted licensing service is configured.',
   }));
 
   // â”€â”€ Device discovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:discover-devices', async () => {
+  handleTrustedIpc('installer:discover-devices', async () => {
     const devices = await discoverDevices();
     return { devices };
   });
 
-  ipcMain.handle('installer:configure-device', async (_event, { deviceId }: { deviceId: string; settings: Record<string, unknown> }) => {
+  handleTrustedIpc('installer:configure-device', async (_event, { deviceId }: { deviceId: string; settings: Record<string, unknown> }) => {
     log.warn('Device configuration unavailable: no hardware adapter is configured', { deviceId });
     return { success: false, error: 'No supported hardware adapter is configured.' };
   });
 
   // â”€â”€ Service setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:setup-service', async (_event, { installDir }: { installDir: string }) => {
+  handleTrustedIpc('installer:setup-service', async (_event, { installDir }: { installDir: string }) => {
     return setupDaemon(installDir);
   });
 
   // â”€â”€ CLI flags â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:get-cli-flags', () => {
+  handleTrustedIpc('installer:get-cli-flags', () => {
     const args = process.argv.slice(2);
     const silent = args.includes('--silent') || args.includes('-s');
     const installDir = args.find(a => a.startsWith('--dir='))?.split('=')[1];
@@ -383,18 +418,18 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ System â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('system:get-info', () => ({
+  handleTrustedIpc('system:get-info', () => ({
     version: TITAN_VERSION,
     platform: process.platform,
     arch: process.arch,
   }));
 
-  ipcMain.handle('system:open-external', async (_event, url: string) => {
+  handleTrustedIpc('system:open-external', async (_event, url: string) => {
     if (url.startsWith('https://')) await shell.openExternal(url);
   });
 
   // â”€â”€ Window â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('window:close', () => mainWindow?.close());
+  handleTrustedIpc('window:close', () => mainWindow?.close());
 }
 
 // â”€â”€ App lifecycle â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
