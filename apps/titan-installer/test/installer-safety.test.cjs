@@ -51,3 +51,19 @@ test("renderer never marks an unavailable trial as a valid license", async () =>
   assert.doesNotMatch(licenseSource, /await window\.installer\.installer\.skipLicense\(\);\s*setLicenseValid\(true\)/);
   assert.match(licenseSource, /Trial activation is currently unavailable/);
 });
+
+test("system checks query the actual install filesystem instead of a fixed disk estimate", async () => {
+  source ??= await readFile(sourcePath, "utf8");
+  assert.match(source, /statfsSync\(probePath\)/);
+  assert.match(source, /Available disk space could not be verified/);
+  assert.doesNotMatch(source, /estimatedDiskFreeGB\s*=\s*50/);
+});
+
+test("custom install location is rechecked before the wizard can advance", async () => {
+  const locationSource = await readFile(
+    path.join(__dirname, "../src/renderer/steps/InstallLocationStep.tsx"),
+    "utf8"
+  );
+  assert.match(locationSource, /systemCheck\(dir\)/);
+  assert.match(locationSource, /disabled=\{!systemCheck\?\.passes/);
+});
