@@ -167,109 +167,32 @@ export interface InstallProgress {
 
 async function installComponents(
   components: InstallComponent[],
-  installDir: string,
+  _installDir: string,
   onProgress: (p: InstallProgress) => void,
 ): Promise<{ success: boolean; installedCount: number; errors: string[] }> {
+  const selected = components.filter((component) => component.selected);
+  const message = 'Installation is unavailable: no signed release artifact source is configured. No files were installed.';
   const errors: string[] = [];
-  let installedCount = 0;
 
-  for (const component of components) {
-    if (!component.selected) continue;
-
-    try {
-      // Phase 1: Download
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'downloading',
-        progressPercent: 0,
-        bytesDownloaded: 0,
-        totalBytes: component.sizeBytes,
-      });
-
-      // Simulate download progress
-      for (let pct = 0; pct <= 100; pct += 10) {
-        await new Promise(r => setTimeout(r, 50));
-        onProgress({
-          componentId: component.id,
-          componentName: component.name,
-          phase: 'downloading',
-          progressPercent: pct,
-          bytesDownloaded: Math.floor(component.sizeBytes * pct / 100),
-          totalBytes: component.sizeBytes,
-        });
-      }
-
-      // Phase 2: Extract
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'extracting',
-        progressPercent: 0,
-        bytesDownloaded: component.sizeBytes,
-        totalBytes: component.sizeBytes,
-      });
-
-      const componentDir = path.join(installDir, component.id);
-      await fs.mkdir(componentDir, { recursive: true });
-
-      // Create component manifest
-      const manifest = {
-        id: component.id,
-        name: component.name,
-        version: component.version,
-        installedAt: new Date().toISOString(),
-        sizeBytes: component.sizeBytes,
-      };
-      await fs.writeFile(
-        path.join(componentDir, 'manifest.json'),
-        JSON.stringify(manifest, null, 2),
-      );
-
-      // Phase 3: Configure
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'configuring',
-        progressPercent: 100,
-        bytesDownloaded: component.sizeBytes,
-        totalBytes: component.sizeBytes,
-      });
-
-      await new Promise(r => setTimeout(r, 100));
-
-      // Phase 4: Done
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'done',
-        progressPercent: 100,
-        bytesDownloaded: component.sizeBytes,
-        totalBytes: component.sizeBytes,
-      });
-
-      installedCount++;
-      log.info('Component installed', { id: component.id, name: component.name });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      errors.push(`${component.name}: ${msg}`);
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'error',
-        progressPercent: 0,
-        bytesDownloaded: 0,
-        totalBytes: component.sizeBytes,
-        error: msg,
-      });
-      log.error('Component install failed', e instanceof Error ? e : new Error(msg));
-    }
+  // Fail closed rather than reporting simulated downloads and writing manifests
+  // that make an uninstalled component appear to be present.
+  for (const component of selected) {
+    errors.push(`${component.name}: ${message}`);
+    onProgress({
+      componentId: component.id,
+      componentName: component.name,
+      phase: 'error',
+      progressPercent: 0,
+      bytesDownloaded: 0,
+      totalBytes: component.sizeBytes,
+      error: message,
+    });
+    log.error('Component installation blocked: release artifacts are not configured', new Error(component.id));
   }
 
-  return { success: errors.length === 0, installedCount, errors };
+  return { success: false, installedCount: 0, errors };
 }
 
-// â”€â”€ License activation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 async function activateLicense(licenseKey: string): Promise<{
   valid: boolean; licenseId: string; type: string; expiresAt: string; seats: number; error?: string;
 }> {
@@ -553,11 +476,16 @@ app.whenReady().then(async () => {
       ?? path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
     const components = AVAILABLE_COMPONENTS.filter(c => c.selected);
 
-    await installComponents(components, installDir, (progress) => {
+    const result = await installComponents(components, installDir, (progress) => {
       log.info('Silent install progress', { component: progress.componentId, phase: progress.phase, pct: progress.progressPercent });
     });
 
-    log.info('Silent install complete');
+    if (!result.success) {
+      process.exitCode = 1;
+      log.error('Silent install failed', new Error(result.errors.join('; ')));
+    } else {
+      log.info('Silent install complete');
+    }
     app.quit();
   }
 }).catch((e: unknown) => {
