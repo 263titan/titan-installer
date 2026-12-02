@@ -67,6 +67,7 @@ test("custom install location is rechecked before the wizard can advance", async
   );
   assert.match(locationSource, /systemCheck\(dir\)/);
   assert.match(locationSource, /disabled=\{!systemCheck\?\.passes/);
+  assert.match(locationSource, /validatedInstallDir !== installDir/);
 });
 
 test("install destinations reject NUL bytes and silent mode uses the same validation", async () => {
