@@ -195,26 +195,14 @@ async function installComponents(
 async function activateLicense(licenseKey: string): Promise<{
   valid: boolean; licenseId: string; type: string; expiresAt: string; seats: number; error?: string;
 }> {
-  // Validate format: TITAN-XXXX-XXXX-XXXX
-  const keyRegex = /^TITAN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-  if (!keyRegex.test(licenseKey)) {
-    return {
-      valid: false, licenseId: '', type: '', expiresAt: '', seats: 0,
-      error: 'Invalid license key format. Expected: TITAN-XXXX-XXXX-XXXX',
-    };
+  if (!/^TITAN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(licenseKey)) {
+    return { valid: false, licenseId: '', type: '', expiresAt: '', seats: 0,
+      error: 'Invalid license key format. Expected: TITAN-XXXX-XXXX-XXXX' };
   }
-
-  // In production, call license server. Mock for now.
-  return {
-    valid: true,
-    licenseId: `lic-${Date.now()}`,
-    type: 'professional',
-    expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
-    seats: 5,
-  };
+  return { valid: false, licenseId: '', type: '', expiresAt: '', seats: 0,
+    error: 'License activation is unavailable because no trusted license service is configured.' };
 }
 
-// â”€â”€ Device discovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export interface DiscoveredDevice {
   id: string;
   name: string;
@@ -227,77 +215,23 @@ export interface DiscoveredDevice {
 }
 
 async function discoverDevices(): Promise<DiscoveredDevice[]> {
-  // Simulate device discovery on the local network
-  const devices: DiscoveredDevice[] = [];
-
-  // Check for USB devices (simulated)
-  const usbDevices: DiscoveredDevice[] = [
-    {
-      id: 'usb-001', name: 'HP Latex 315', vendor: 'HP', model: 'Latex 315',
-      type: 'printer', protocol: 'usb', address: 'USB001', status: 'online',
-    },
-    {
-      id: 'usb-002', name: 'Graphtec CE7000', vendor: 'Graphtec', model: 'CE7000',
-      type: 'cutter', protocol: 'usb', address: 'USB002', status: 'online',
-    },
-  ];
-
-  // Check for network devices (simulated)
-  const networkDevices: DiscoveredDevice[] = [
-    {
-      id: 'net-001', name: 'Mimaki CJV150', vendor: 'Mimaki', model: 'CJV150-160',
-      type: 'print-and-cut', protocol: 'ethernet', address: '192.168.1.100', status: 'unknown',
-    },
-  ];
-
-  devices.push(...usbDevices, ...networkDevices);
-  return devices;
+  log.warn('Device discovery unavailable: no hardware adapters are configured');
+  return [];
 }
 
-// â”€â”€ Service setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-async function setupDaemon(installDir: string): Promise<{
+// ── Service setup ──────────────────────────────────────────────────────────
+async function setupDaemon(_installDir: string): Promise<{
   success: boolean; serviceInstalled: boolean; serviceRunning: boolean; error?: string;
 }> {
-  try {
-    const daemonPath = path.join(installDir, 'titandaemon');
-
-    if (process.platform === 'win32') {
-      // On Windows, we'd use sc.exe or nssm to install the service
-      log.info('Windows service setup', { path: daemonPath });
-    } else if (process.platform === 'darwin') {
-      // On macOS, we'd create a LaunchDaemon plist
-      const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.titan.daemon</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${daemonPath}/titandaemon</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-</dict>
-</plist>`;
-      log.info('macOS LaunchDaemon setup', { plist });
-    } else {
-      // Linux: systemd unit file
-      log.info('Linux systemd service setup', { path: daemonPath });
-    }
-
-    return { success: true, serviceInstalled: true, serviceRunning: true };
-  } catch (e) {
-    return {
-      success: false, serviceInstalled: false, serviceRunning: false,
-      error: e instanceof Error ? e.message : String(e),
-    };
-  }
+  return {
+    success: false,
+    serviceInstalled: false,
+    serviceRunning: false,
+    error: 'Service registration is unavailable because no platform service installer is configured.',
+  };
 }
 
-// â”€â”€ Window creation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Window creation ────────────────────────────────────────────────────────
 let mainWindow: BrowserWindow | null = null;
 
 async function createWindow(): Promise<BrowserWindow> {
@@ -408,9 +342,10 @@ function registerIpcHandlers(): void {
     return result;
   });
 
-  ipcMain.handle('installer:skip-license', () => {
-    return { valid: true, type: 'trial', licenseId: 'trial', expiresAt: null, seats: 1 };
-  });
+  ipcMain.handle('installer:skip-license', () => ({
+    valid: false, type: '', licenseId: '', expiresAt: '', seats: 0,
+    error: 'Trial activation is unavailable until a trusted licensing service is configured.',
+  }));
 
   // â”€â”€ Device discovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   ipcMain.handle('installer:discover-devices', async () => {
@@ -418,9 +353,9 @@ function registerIpcHandlers(): void {
     return { devices };
   });
 
-  ipcMain.handle('installer:configure-device', async (_event, { deviceId, settings }: { deviceId: string; settings: Record<string, unknown> }) => {
-    log.info('Device configured', { deviceId, settings });
-    return { success: true };
+  ipcMain.handle('installer:configure-device', async (_event, { deviceId }: { deviceId: string; settings: Record<string, unknown> }) => {
+    log.warn('Device configuration unavailable: no hardware adapter is configured', { deviceId });
+    return { success: false, error: 'No supported hardware adapter is configured.' };
   });
 
   // â”€â”€ Service setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
