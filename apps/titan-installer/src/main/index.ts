@@ -433,13 +433,32 @@ app.on('window-all-closed', () => {
 
 // Prevent navigation to external URLs
 app.on('web-contents-created', (_event, contents) => {
+  const configuredDevOrigin = process.env['ELECTRON_RENDERER_URL']
+    ? (() => {
+        try { return new URL(process.env['ELECTRON_RENDERER_URL']!).origin; }
+        catch { return null; }
+      })()
+    : null;
+
   contents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('http://localhost') && !url.startsWith('file://')) {
-      event.preventDefault();
+    let allowed = false;
+    try {
+      const target = new URL(url);
+      allowed = target.protocol === 'file:' ||
+        (configuredDevOrigin !== null && target.origin === configuredDevOrigin);
+    } catch {
+      allowed = false;
     }
+    if (!allowed) event.preventDefault();
   });
+
   contents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) void shell.openExternal(url);
+    try {
+      const target = new URL(url);
+      if (target.protocol === 'https:') void shell.openExternal(target.toString());
+    } catch {
+      log.warn('Blocked malformed external navigation URL');
+    }
     return { action: 'deny' };
   });
 });
