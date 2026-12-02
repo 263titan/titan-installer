@@ -80,3 +80,18 @@ test("external windows reject credential-bearing HTTPS URLs", async () => {
   source ??= await readFile(sourcePath, "utf8");
   assert.match(source, /target\.protocol === 'https:' && !target\.username && !target\.password/);
 });
+
+test("privileged IPC rejects foreign windows and child frames", async () => {
+  source ??= await readFile(sourcePath, "utf8");
+  assert.match(source, /event\.sender !== mainWindow\?\.webContents/);
+  assert.match(source, /event\.senderFrame !== event\.sender\.mainFrame/);
+  assert.match(source, /Blocked IPC request from an untrusted frame/);
+});
+
+test("renderer-controlled install paths and component selections are validated", async () => {
+  source ??= await readFile(sourcePath, "utf8");
+  assert.match(source, /function normalizeInstallDir\(value: unknown\)/);
+  assert.match(source, /A filesystem root cannot be used as the install directory/);
+  assert.match(source, /function validateComponentSelection\(value: unknown\)/);
+  assert.match(source, /unknown component or invalid value/);
+});
