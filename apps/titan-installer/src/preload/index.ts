@@ -13,10 +13,10 @@ export interface InstallerBridgeApi {
       id: string; name: string; description: string; version: string;
       sizeBytes: number; required: boolean; selected: boolean; category: string;
     }> }>;
-    systemCheck: () => Promise<{
+    systemCheck: (installDir?: string) => Promise<{
       platform: string; arch: string; osVersion: string; osRelease: string;
       totalMemoryGB: number; freeMemoryGB: number; cpuCores: number; cpuModel: string;
-      diskSpaceGB: number; diskFreeGB: number; nodeVersion: string; electronVersion: string;
+      diskSpaceGB: number | null; diskFreeGB: number | null; nodeVersion: string; electronVersion: string;
       passes: boolean; issues: string[]; warnings: string[];
     }>;
     getInstallDir: () => Promise<string>;
@@ -59,7 +59,7 @@ const api: InstallerBridgeApi = {
   installer: {
     getComponents: () => ipcRenderer.invoke('installer:get-components'),
     setComponents: (selected) => ipcRenderer.invoke('installer:set-components', selected),
-    systemCheck: () => ipcRenderer.invoke('installer:system-check'),
+    systemCheck: (installDir) => ipcRenderer.invoke('installer:system-check', installDir),
     getInstallDir: () => ipcRenderer.invoke('installer:get-install-dir'),
     setInstallDir: (dir) => ipcRenderer.invoke('installer:set-install-dir', dir),
     chooseDirectory: () => ipcRenderer.invoke('installer:choose-directory'),
