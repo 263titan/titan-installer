@@ -32,8 +32,17 @@ export function LicenseStep() {
   };
 
   const handleSkip = async () => {
-    await window.installer.installer.skipLicense();
-    setLicenseValid(true);
+    setError('');
+    setIsActivating(true);
+    try {
+      const result = await window.installer.installer.skipLicense();
+      if (result.valid) setLicenseValid(true);
+      else setError(result.error ?? 'Trial activation is currently unavailable.');
+    } catch {
+      setError('Trial activation could not be completed. Please try again later.');
+    } finally {
+      setIsActivating(false);
+    }
   };
 
   if (licenseValid) {
@@ -50,7 +59,7 @@ export function LicenseStep() {
           </div>
         </div>
         <div style={styles.footer}>
-          <button onClick={nextStep} style={styles.nextBtn}>Next →</button>
+          <button onClick={nextStep} disabled={!licenseValid} style={{ ...styles.nextBtn, opacity: licenseValid ? 1 : 0.5 }}>Next →</button>
         </div>
       </div>
     );
@@ -60,7 +69,7 @@ export function LicenseStep() {
     <div style={styles.container}>
       <div style={styles.header}>
         <h2 style={styles.title}>License Activation</h2>
-        <p style={styles.subtitle}>Enter your Titan license key or continue with a trial</p>
+        <p style={styles.subtitle}>Enter your Titan license key. Trial activation requires the licensing service.</p>
       </div>
 
       <div style={styles.body}>
@@ -89,10 +98,10 @@ export function LicenseStep() {
 
         <div style={styles.trialSection}>
           <p style={styles.trialText}>
-            Continue with a 30-day trial. No credit card required.
+            Trial activation is currently unavailable until a trusted licensing service is configured.
           </p>
           <button onClick={handleSkip} style={styles.trialBtn}>
-            Start Free Trial
+            Check Trial Availability
           </button>
         </div>
 

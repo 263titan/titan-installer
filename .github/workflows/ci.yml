@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     name: Install & Lint & Test
@@ -21,5 +24,6 @@ jobs:
           node-version: "22"
           cache: "pnpm"
       - run: pnpm install
+      - run: pnpm --filter @titan/titan-installer run build
       - run: pnpm --filter @titan/titan-installer run lint
       - run: pnpm --filter @titan/titan-installer run test

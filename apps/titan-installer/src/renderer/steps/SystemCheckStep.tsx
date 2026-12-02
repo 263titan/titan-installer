@@ -6,6 +6,7 @@ import { useInstallerStore } from '../store/installer-store.js';
 
 export function SystemCheckStep() {
   const { systemCheck, nextStep, prevStep } = useInstallerStore();
+  const blockingIssues = systemCheck?.issues.filter(issue => !issue.startsWith('Insufficient disk space:')) ?? [];
 
   if (!systemCheck) {
     return (
@@ -57,7 +58,7 @@ export function SystemCheckStep() {
           </div>
           <div style={styles.infoCard}>
             <div style={styles.infoLabel}>Disk Free</div>
-            <div style={styles.infoValue}>{systemCheck.diskFreeGB} GB</div>
+            <div style={styles.infoValue}>{systemCheck.diskFreeGB === null ? 'Not verified' : `${systemCheck.diskFreeGB} GB`}</div>
           </div>
           <div style={styles.infoCard}>
             <div style={styles.infoLabel}>Node.js</div>
@@ -89,10 +90,10 @@ export function SystemCheckStep() {
         <button onClick={prevStep} style={styles.backBtn}>← Back</button>
         <button
           onClick={nextStep}
-          disabled={!systemCheck.passes}
+          disabled={blockingIssues.length > 0}
           style={{
             ...styles.nextBtn,
-            opacity: systemCheck.passes ? 1 : 0.5,
+            opacity: blockingIssues.length === 0 ? 1 : 0.5,
           }}
         >
           Next →

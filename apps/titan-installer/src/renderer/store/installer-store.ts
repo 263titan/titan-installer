@@ -35,8 +35,10 @@ export interface SystemCheckResult {
   freeMemoryGB: number;
   cpuCores: number;
   cpuModel: string;
-  diskSpaceGB: number;
-  diskFreeGB: number;
+  diskSpaceGB: number | null;
+  diskFreeGB: number | null;
+  nodeVersion: string;
+  electronVersion: string;
   passes: boolean;
   issues: string[];
   warnings: string[];

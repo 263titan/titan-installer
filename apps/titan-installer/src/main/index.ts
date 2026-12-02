@@ -5,15 +5,80 @@
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 import {
   app, BrowserWindow, ipcMain, session, shell, dialog,
+  type IpcMainInvokeEvent,
 } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import fs from 'fs/promises';
 import os from 'os';
+import { existsSync, statfsSync } from 'node:fs';
 import { createLogger, TITAN_VERSION } from '@titan/common';
 
 const log = createLogger('installer:main');
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function normalizeInstallDir(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096 || value.includes("\0")) {
+    throw new TypeError("Install directory must be a valid absolute path");
+  }
+  if (!path.isAbsolute(value)) {
+    throw new TypeError("Install directory must be an absolute path");
+  }
+  const normalized = path.resolve(value);
+  if (normalized === path.parse(normalized).root) {
+    throw new TypeError("A filesystem root cannot be used as the install directory");
+  }
+  return normalized;
+}
+
+function validateComponentSelection(value: unknown): Record<string, boolean> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("Component selection must be an object");
+  }
+  const selection = value as Record<string, unknown>;
+  const optionalIds = new Set(AVAILABLE_COMPONENTS.filter((component) => !component.required).map((component) => component.id));
+  const normalized: Record<string, boolean> = {};
+  for (const [id, selected] of Object.entries(selection)) {
+    if (!optionalIds.has(id) || typeof selected !== "boolean") {
+      throw new TypeError("Component selection contains an unknown component or invalid value");
+    }
+    normalized[id] = selected;
+  }
+  return normalized;
+}
+
+/**
+ * Restrict privileged IPC to the top-level renderer owned by this window.
+ * File builds must originate from the packaged renderer entrypoint; dev builds
+ * must match the configured renderer origin exactly.
+ */
+function handleTrustedIpc(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: any[]) => unknown,
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Blocked IPC request from an untrusted frame");
+    }
+
+    let trusted = false;
+    try {
+      const senderUrl = new URL(event.senderFrame.url);
+      if (senderUrl.protocol === "file:") {
+        const expectedRenderer = path.resolve(path.join(__dirname, "../renderer/index.html"));
+        trusted = path.resolve(fileURLToPath(senderUrl)) === expectedRenderer;
+      } else if (process.env["ELECTRON_RENDERER_URL"]) {
+        const configuredUrl = new URL(process.env["ELECTRON_RENDERER_URL"]);
+        trusted = senderUrl.origin === configuredUrl.origin;
+      }
+    } catch {
+      trusted = false;
+    }
+
+    if (!trusted) throw new Error("Blocked IPC request from an untrusted origin");
+    return handler(event, ...args);
+  });
+}
 
 // â”€â”€ Installable components â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export interface InstallComponent {
@@ -75,8 +140,8 @@ export interface SystemCheck {
   freeMemoryGB: number;
   cpuCores: number;
   cpuModel: string;
-  diskSpaceGB: number;
-  diskFreeGB: number;
+  diskSpaceGB: number | null;
+  diskFreeGB: number | null;
   nodeVersion: string;
   electronVersion: string;
   passes: boolean;
@@ -84,7 +149,37 @@ export interface SystemCheck {
   warnings: string[];
 }
 
-function performSystemCheck(): SystemCheck {
+function getDefaultInstallDir(): string {
+  if (process.platform === 'win32') {
+    return path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
+  }
+  if (process.platform === 'darwin') return '/Applications/Titan Production Suite';
+  return path.join(os.homedir(), '.titan');
+}
+
+function getDiskSpace(targetDir: string): { totalGB: number; freeGB: number } | null {
+  let probePath = path.resolve(targetDir);
+  while (!existsSync(probePath)) {
+    const parent = path.dirname(probePath);
+    if (parent === probePath) return null;
+    probePath = parent;
+  }
+
+  try {
+    const stats = statfsSync(probePath);
+    const totalBytes = stats.blocks * stats.bsize;
+    const freeBytes = stats.bavail * stats.bsize;
+    if (!Number.isFinite(totalBytes) || !Number.isFinite(freeBytes) || totalBytes <= 0 || freeBytes < 0) return null;
+    return {
+      totalGB: Math.round(totalBytes / (1024 ** 3) * 10) / 10,
+      freeGB: Math.round(freeBytes / (1024 ** 3) * 10) / 10,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function performSystemCheck(installDir = getDefaultInstallDir()): SystemCheck {
   const issues: string[] = [];
   const warnings: string[] = [];
 
@@ -122,17 +217,18 @@ function performSystemCheck(): SystemCheck {
     }
   }
 
-  // Disk space (estimated, rough check)
-  // Node.js os doesn't expose disk space directly; we use a heuristic
-  const estimatedDiskFreeGB = 50; // Placeholder â€” real impl uses platform-specific APIs
-
+  // Query the filesystem containing the target install directory. If the
+  // directory does not exist yet, walk to its nearest existing parent.
+  const diskSpace = getDiskSpace(installDir);
   const totalSizeBytes = AVAILABLE_COMPONENTS
     .filter(c => c.selected)
     .reduce((sum, c) => sum + c.sizeBytes, 0);
   const requiredGB = Math.ceil(totalSizeBytes / (1024 ** 3) * 10) / 10;
 
-  if (estimatedDiskFreeGB < requiredGB) {
-    issues.push(`Insufficient disk space: ~${requiredGB} GB needed, estimated ${estimatedDiskFreeGB} GB available`);
+  if (diskSpace && diskSpace.freeGB < requiredGB) {
+    issues.push(`Insufficient disk space: ${requiredGB} GB needed, ${diskSpace.freeGB} GB available`);
+  } else if (!diskSpace) {
+    warnings.push('Available disk space could not be verified for the installation directory.');
   }
 
   return {
@@ -144,8 +240,8 @@ function performSystemCheck(): SystemCheck {
     freeMemoryGB: freeMemGB,
     cpuCores: cpus.length,
     cpuModel,
-    diskSpaceGB: estimatedDiskFreeGB + requiredGB,
-    diskFreeGB: estimatedDiskFreeGB,
+    diskSpaceGB: diskSpace?.totalGB ?? null,
+    diskFreeGB: diskSpace?.freeGB ?? null,
     nodeVersion: process.versions.node,
     electronVersion: process.versions.electron,
     passes: issues.length === 0,
@@ -167,132 +263,43 @@ export interface InstallProgress {
 
 async function installComponents(
   components: InstallComponent[],
-  installDir: string,
+  _installDir: string,
   onProgress: (p: InstallProgress) => void,
 ): Promise<{ success: boolean; installedCount: number; errors: string[] }> {
+  const selected = components.filter((component) => component.selected);
+  const message = 'Installation is unavailable: no signed release artifact source is configured. No files were installed.';
   const errors: string[] = [];
-  let installedCount = 0;
 
-  for (const component of components) {
-    if (!component.selected) continue;
-
-    try {
-      // Phase 1: Download
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'downloading',
-        progressPercent: 0,
-        bytesDownloaded: 0,
-        totalBytes: component.sizeBytes,
-      });
-
-      // Simulate download progress
-      for (let pct = 0; pct <= 100; pct += 10) {
-        await new Promise(r => setTimeout(r, 50));
-        onProgress({
-          componentId: component.id,
-          componentName: component.name,
-          phase: 'downloading',
-          progressPercent: pct,
-          bytesDownloaded: Math.floor(component.sizeBytes * pct / 100),
-          totalBytes: component.sizeBytes,
-        });
-      }
-
-      // Phase 2: Extract
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'extracting',
-        progressPercent: 0,
-        bytesDownloaded: component.sizeBytes,
-        totalBytes: component.sizeBytes,
-      });
-
-      const componentDir = path.join(installDir, component.id);
-      await fs.mkdir(componentDir, { recursive: true });
-
-      // Create component manifest
-      const manifest = {
-        id: component.id,
-        name: component.name,
-        version: component.version,
-        installedAt: new Date().toISOString(),
-        sizeBytes: component.sizeBytes,
-      };
-      await fs.writeFile(
-        path.join(componentDir, 'manifest.json'),
-        JSON.stringify(manifest, null, 2),
-      );
-
-      // Phase 3: Configure
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'configuring',
-        progressPercent: 100,
-        bytesDownloaded: component.sizeBytes,
-        totalBytes: component.sizeBytes,
-      });
-
-      await new Promise(r => setTimeout(r, 100));
-
-      // Phase 4: Done
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'done',
-        progressPercent: 100,
-        bytesDownloaded: component.sizeBytes,
-        totalBytes: component.sizeBytes,
-      });
-
-      installedCount++;
-      log.info('Component installed', { id: component.id, name: component.name });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      errors.push(`${component.name}: ${msg}`);
-      onProgress({
-        componentId: component.id,
-        componentName: component.name,
-        phase: 'error',
-        progressPercent: 0,
-        bytesDownloaded: 0,
-        totalBytes: component.sizeBytes,
-        error: msg,
-      });
-      log.error('Component install failed', e instanceof Error ? e : new Error(msg));
-    }
+  // Fail closed rather than reporting simulated downloads and writing manifests
+  // that make an uninstalled component appear to be present.
+  for (const component of selected) {
+    errors.push(`${component.name}: ${message}`);
+    onProgress({
+      componentId: component.id,
+      componentName: component.name,
+      phase: 'error',
+      progressPercent: 0,
+      bytesDownloaded: 0,
+      totalBytes: component.sizeBytes,
+      error: message,
+    });
+    log.error('Component installation blocked: release artifacts are not configured', new Error(component.id));
   }
 
-  return { success: errors.length === 0, installedCount, errors };
+  return { success: false, installedCount: 0, errors };
 }
 
-// â”€â”€ License activation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 async function activateLicense(licenseKey: string): Promise<{
   valid: boolean; licenseId: string; type: string; expiresAt: string; seats: number; error?: string;
 }> {
-  // Validate format: TITAN-XXXX-XXXX-XXXX
-  const keyRegex = /^TITAN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-  if (!keyRegex.test(licenseKey)) {
-    return {
-      valid: false, licenseId: '', type: '', expiresAt: '', seats: 0,
-      error: 'Invalid license key format. Expected: TITAN-XXXX-XXXX-XXXX',
-    };
+  if (!/^TITAN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(licenseKey)) {
+    return { valid: false, licenseId: '', type: '', expiresAt: '', seats: 0,
+      error: 'Invalid license key format. Expected: TITAN-XXXX-XXXX-XXXX' };
   }
-
-  // In production, call license server. Mock for now.
-  return {
-    valid: true,
-    licenseId: `lic-${Date.now()}`,
-    type: 'professional',
-    expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
-    seats: 5,
-  };
+  return { valid: false, licenseId: '', type: '', expiresAt: '', seats: 0,
+    error: 'License activation is unavailable because no trusted license service is configured.' };
 }
 
-// â”€â”€ Device discovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 export interface DiscoveredDevice {
   id: string;
   name: string;
@@ -305,77 +312,23 @@ export interface DiscoveredDevice {
 }
 
 async function discoverDevices(): Promise<DiscoveredDevice[]> {
-  // Simulate device discovery on the local network
-  const devices: DiscoveredDevice[] = [];
-
-  // Check for USB devices (simulated)
-  const usbDevices: DiscoveredDevice[] = [
-    {
-      id: 'usb-001', name: 'HP Latex 315', vendor: 'HP', model: 'Latex 315',
-      type: 'printer', protocol: 'usb', address: 'USB001', status: 'online',
-    },
-    {
-      id: 'usb-002', name: 'Graphtec CE7000', vendor: 'Graphtec', model: 'CE7000',
-      type: 'cutter', protocol: 'usb', address: 'USB002', status: 'online',
-    },
-  ];
-
-  // Check for network devices (simulated)
-  const networkDevices: DiscoveredDevice[] = [
-    {
-      id: 'net-001', name: 'Mimaki CJV150', vendor: 'Mimaki', model: 'CJV150-160',
-      type: 'print-and-cut', protocol: 'ethernet', address: '192.168.1.100', status: 'unknown',
-    },
-  ];
-
-  devices.push(...usbDevices, ...networkDevices);
-  return devices;
+  log.warn('Device discovery unavailable: no hardware adapters are configured');
+  return [];
 }
 
-// â”€â”€ Service setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-async function setupDaemon(installDir: string): Promise<{
+// ── Service setup ──────────────────────────────────────────────────────────
+async function setupDaemon(_installDir: string): Promise<{
   success: boolean; serviceInstalled: boolean; serviceRunning: boolean; error?: string;
 }> {
-  try {
-    const daemonPath = path.join(installDir, 'titandaemon');
-
-    if (process.platform === 'win32') {
-      // On Windows, we'd use sc.exe or nssm to install the service
-      log.info('Windows service setup', { path: daemonPath });
-    } else if (process.platform === 'darwin') {
-      // On macOS, we'd create a LaunchDaemon plist
-      const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.titan.daemon</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${daemonPath}/titandaemon</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-</dict>
-</plist>`;
-      log.info('macOS LaunchDaemon setup', { plist });
-    } else {
-      // Linux: systemd unit file
-      log.info('Linux systemd service setup', { path: daemonPath });
-    }
-
-    return { success: true, serviceInstalled: true, serviceRunning: true };
-  } catch (e) {
-    return {
-      success: false, serviceInstalled: false, serviceRunning: false,
-      error: e instanceof Error ? e.message : String(e),
-    };
-  }
+  return {
+    success: false,
+    serviceInstalled: false,
+    serviceRunning: false,
+    error: 'Service registration is unavailable because no platform service installer is configured.',
+  };
 }
 
-// â”€â”€ Window creation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Window creation ────────────────────────────────────────────────────────
 let mainWindow: BrowserWindow | null = null;
 
 async function createWindow(): Promise<BrowserWindow> {
@@ -425,40 +378,33 @@ async function createWindow(): Promise<BrowserWindow> {
 // â”€â”€ IPC handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 function registerIpcHandlers(): void {
   // â”€â”€ Components â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:get-components', () => {
+  handleTrustedIpc('installer:get-components', () => {
     return { components: AVAILABLE_COMPONENTS };
   });
 
-  ipcMain.handle('installer:set-components', (_event, selected: Record<string, boolean>) => {
+  handleTrustedIpc('installer:set-components', (_event, selected: unknown) => {
+    const validatedSelection = validateComponentSelection(selected);
     for (const comp of AVAILABLE_COMPONENTS) {
-      if (!comp.required && comp.id in selected) {
-        comp.selected = selected[comp.id]!;
+      if (!comp.required && comp.id in validatedSelection) {
+        comp.selected = validatedSelection[comp.id]!;
       }
     }
     return { components: AVAILABLE_COMPONENTS };
   });
 
   // â”€â”€ System check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:system-check', () => {
-    return performSystemCheck();
+  handleTrustedIpc('installer:system-check', (_event, targetDir?: unknown) => {
+    return performSystemCheck(targetDir === undefined ? getDefaultInstallDir() : normalizeInstallDir(targetDir));
   });
 
   // â”€â”€ Installation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:get-install-dir', () => {
-    if (process.platform === 'win32') {
-      return path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
-    } else if (process.platform === 'darwin') {
-      return '/Applications/Titan Production Suite';
-    } else {
-      return path.join(os.homedir(), '.titan');
-    }
+  handleTrustedIpc('installer:get-install-dir', () => getDefaultInstallDir());
+
+  handleTrustedIpc('installer:set-install-dir', (_event, dir: unknown) => {
+    return { installDir: normalizeInstallDir(dir) };
   });
 
-  ipcMain.handle('installer:set-install-dir', (_event, dir: string) => {
-    return { installDir: dir };
-  });
-
-  ipcMain.handle('installer:choose-directory', async () => {
+  handleTrustedIpc('installer:choose-directory', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       title: 'Choose Installation Directory',
       properties: ['openDirectory', 'createDirectory'],
@@ -467,7 +413,8 @@ function registerIpcHandlers(): void {
     return { path: result.filePaths[0] };
   });
 
-  ipcMain.handle('installer:install', async (_event, { installDir }: { installDir: string }) => {
+  handleTrustedIpc('installer:install', async (_event, options: { installDir: unknown }) => {
+    const installDir = normalizeInstallDir(options?.installDir);
     const components = AVAILABLE_COMPONENTS.filter(c => c.selected);
 
     const result = await installComponents(components, installDir, (progress) => {
@@ -478,7 +425,7 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ License â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:activate-license', async (_event, { licenseKey }: { licenseKey: string }) => {
+  handleTrustedIpc('installer:activate-license', async (_event, { licenseKey }: { licenseKey: string }) => {
     const result = await activateLicense(licenseKey);
     if (result.valid) {
       log.info('License activated', { licenseId: result.licenseId, type: result.type });
@@ -486,28 +433,29 @@ function registerIpcHandlers(): void {
     return result;
   });
 
-  ipcMain.handle('installer:skip-license', () => {
-    return { valid: true, type: 'trial', licenseId: 'trial', expiresAt: null, seats: 1 };
-  });
+  handleTrustedIpc('installer:skip-license', () => ({
+    valid: false, type: '', licenseId: '', expiresAt: '', seats: 0,
+    error: 'Trial activation is unavailable until a trusted licensing service is configured.',
+  }));
 
   // â”€â”€ Device discovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:discover-devices', async () => {
+  handleTrustedIpc('installer:discover-devices', async () => {
     const devices = await discoverDevices();
     return { devices };
   });
 
-  ipcMain.handle('installer:configure-device', async (_event, { deviceId, settings }: { deviceId: string; settings: Record<string, unknown> }) => {
-    log.info('Device configured', { deviceId, settings });
-    return { success: true };
+  handleTrustedIpc('installer:configure-device', async (_event, { deviceId }: { deviceId: string; settings: Record<string, unknown> }) => {
+    log.warn('Device configuration unavailable: no hardware adapter is configured', { deviceId });
+    return { success: false, error: 'No supported hardware adapter is configured.' };
   });
 
   // â”€â”€ Service setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:setup-service', async (_event, { installDir }: { installDir: string }) => {
-    return setupDaemon(installDir);
+  handleTrustedIpc('installer:setup-service', async (_event, options: { installDir: unknown }) => {
+    return setupDaemon(normalizeInstallDir(options?.installDir));
   });
 
   // â”€â”€ CLI flags â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('installer:get-cli-flags', () => {
+  handleTrustedIpc('installer:get-cli-flags', () => {
     const args = process.argv.slice(2);
     const silent = args.includes('--silent') || args.includes('-s');
     const installDir = args.find(a => a.startsWith('--dir='))?.split('=')[1];
@@ -526,18 +474,26 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ System â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('system:get-info', () => ({
+  handleTrustedIpc('system:get-info', () => ({
     version: TITAN_VERSION,
     platform: process.platform,
     arch: process.arch,
   }));
 
-  ipcMain.handle('system:open-external', async (_event, url: string) => {
-    if (url.startsWith('https://')) await shell.openExternal(url);
+  handleTrustedIpc('system:open-external', async (_event, value: unknown) => {
+    if (typeof value !== 'string' || value.length > 2048) return;
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:' && !url.username && !url.password) {
+        await shell.openExternal(url.toString());
+      }
+    } catch {
+      log.warn('Blocked malformed external URL');
+    }
   });
 
   // â”€â”€ Window â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  ipcMain.handle('window:close', () => mainWindow?.close());
+  handleTrustedIpc('window:close', () => mainWindow?.close());
 }
 
 // â”€â”€ App lifecycle â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -549,15 +505,30 @@ app.whenReady().then(async () => {
   const args = process.argv.slice(2);
   if (args.includes('--silent') || args.includes('-s')) {
     log.info('Silent install mode detected');
-    const installDir = args.find(a => a.startsWith('--dir='))?.split('=')[1]
-      ?? path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
+    let installDir: string;
+    try {
+      const requestedDir = args.find(a => a.startsWith('--dir='))?.slice('--dir='.length);
+      installDir = normalizeInstallDir(
+        requestedDir ?? path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite'),
+      );
+    } catch (error) {
+      process.exitCode = 1;
+      log.error('Silent install rejected an invalid destination directory', error instanceof Error ? error : new Error(String(error)));
+      app.quit();
+      return;
+    }
     const components = AVAILABLE_COMPONENTS.filter(c => c.selected);
 
-    await installComponents(components, installDir, (progress) => {
+    const result = await installComponents(components, installDir, (progress) => {
       log.info('Silent install progress', { component: progress.componentId, phase: progress.phase, pct: progress.progressPercent });
     });
 
-    log.info('Silent install complete');
+    if (!result.success) {
+      process.exitCode = 1;
+      log.error('Silent install failed', new Error(result.errors.join('; ')));
+    } else {
+      log.info('Silent install complete');
+    }
     app.quit();
   }
 }).catch((e: unknown) => {
@@ -571,13 +542,38 @@ app.on('window-all-closed', () => {
 
 // Prevent navigation to external URLs
 app.on('web-contents-created', (_event, contents) => {
+  const configuredDevOrigin = process.env['ELECTRON_RENDERER_URL']
+    ? (() => {
+        try { return new URL(process.env['ELECTRON_RENDERER_URL']!).origin; }
+        catch { return null; }
+      })()
+    : null;
+
   contents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('http://localhost') && !url.startsWith('file://')) {
-      event.preventDefault();
+    let allowed = false;
+    try {
+      const target = new URL(url);
+      if (target.protocol === 'file:') {
+        const expectedRenderer = path.resolve(path.join(__dirname, '../renderer/index.html'));
+        allowed = path.resolve(fileURLToPath(target)) === expectedRenderer;
+      } else {
+        allowed = configuredDevOrigin !== null && target.origin === configuredDevOrigin;
+      }
+    } catch {
+      allowed = false;
     }
+    if (!allowed) event.preventDefault();
   });
+
   contents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) void shell.openExternal(url);
+    try {
+      const target = new URL(url);
+      if (target.protocol === 'https:' && !target.username && !target.password) {
+        void shell.openExternal(target.toString());
+      }
+    } catch {
+      log.warn('Blocked malformed external navigation URL');
+    }
     return { action: 'deny' };
   });
 });

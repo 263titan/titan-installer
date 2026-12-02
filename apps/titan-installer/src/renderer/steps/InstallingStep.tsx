@@ -14,7 +14,7 @@ export function InstallingStep() {
     if (installComplete) return;
 
     // Register progress listener
-    window.installer.installer.onProgress((progress) => {
+    const unsubscribeProgress = window.installer.installer.onProgress((progress) => {
       addProgress(progress);
       if (progress.phase === 'error' || progress.phase === 'done') {
         // Check if all components are done
@@ -45,6 +45,7 @@ export function InstallingStep() {
       }
     }
     startInstall();
+    return () => unsubscribeProgress();
   }, []);
 
   const selected = components.filter(c => c.selected);

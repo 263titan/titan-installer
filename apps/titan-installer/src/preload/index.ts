@@ -13,10 +13,10 @@ export interface InstallerBridgeApi {
       id: string; name: string; description: string; version: string;
       sizeBytes: number; required: boolean; selected: boolean; category: string;
     }> }>;
-    systemCheck: () => Promise<{
+    systemCheck: (installDir?: string) => Promise<{
       platform: string; arch: string; osVersion: string; osRelease: string;
       totalMemoryGB: number; freeMemoryGB: number; cpuCores: number; cpuModel: string;
-      diskSpaceGB: number; diskFreeGB: number; nodeVersion: string; electronVersion: string;
+      diskSpaceGB: number | null; diskFreeGB: number | null; nodeVersion: string; electronVersion: string;
       passes: boolean; issues: string[]; warnings: string[];
     }>;
     getInstallDir: () => Promise<string>;
@@ -28,7 +28,7 @@ export interface InstallerBridgeApi {
     activateLicense: (opts: { licenseKey: string }) => Promise<{
       valid: boolean; licenseId: string; type: string; expiresAt: string; seats: number; error?: string;
     }>;
-    skipLicense: () => Promise<{ valid: boolean; type: string; licenseId: string; expiresAt: null; seats: number }>;
+    skipLicense: () => Promise<{ valid: boolean; type: string; licenseId: string; expiresAt: string; seats: number; error?: string }>;
     discoverDevices: () => Promise<{ devices: Array<{
       id: string; name: string; vendor: string; model: string; type: string;
       protocol: string; address: string; status: string;
@@ -44,7 +44,7 @@ export interface InstallerBridgeApi {
     onProgress: (callback: (progress: {
       componentId: string; componentName: string; phase: string;
       progressPercent: number; bytesDownloaded: number; totalBytes: number; error?: string;
-    }) => void) => void;
+    }) => void) => () => void;
   };
   system: {
     getInfo: () => Promise<{ version: string; platform: string; arch: string }>;
@@ -59,7 +59,7 @@ const api: InstallerBridgeApi = {
   installer: {
     getComponents: () => ipcRenderer.invoke('installer:get-components'),
     setComponents: (selected) => ipcRenderer.invoke('installer:set-components', selected),
-    systemCheck: () => ipcRenderer.invoke('installer:system-check'),
+    systemCheck: (installDir) => ipcRenderer.invoke('installer:system-check', installDir),
     getInstallDir: () => ipcRenderer.invoke('installer:get-install-dir'),
     setInstallDir: (dir) => ipcRenderer.invoke('installer:set-install-dir', dir),
     chooseDirectory: () => ipcRenderer.invoke('installer:choose-directory'),
@@ -71,7 +71,9 @@ const api: InstallerBridgeApi = {
     setupService: (opts) => ipcRenderer.invoke('installer:setup-service', opts),
     getCliFlags: () => ipcRenderer.invoke('installer:get-cli-flags'),
     onProgress: (callback) => {
-      ipcRenderer.on('installer:progress', (_event, progress) => callback(progress));
+      const listener = (_event: Electron.IpcRendererEvent, progress: Parameters<typeof callback>[0]) => callback(progress);
+      ipcRenderer.on('installer:progress', listener);
+      return () => ipcRenderer.removeListener('installer:progress', listener);
     },
   },
   system: {
