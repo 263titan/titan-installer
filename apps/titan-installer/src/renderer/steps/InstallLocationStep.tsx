@@ -5,14 +5,26 @@ import React, { useState } from 'react';
 import { useInstallerStore } from '../store/installer-store.js';
 
 export function InstallLocationStep() {
-  const { installDir, setInstallDir, nextStep, prevStep } = useInstallerStore();
+  const { installDir, setInstallDir, systemCheck, setSystemCheck, nextStep, prevStep } = useInstallerStore();
   const [isChoosing, setIsChoosing] = useState(false);
+  const [checkError, setCheckError] = useState('');
+
+  const checkInstallDir = async (dir: string) => {
+    try {
+      const result = await window.installer.installer.systemCheck(dir);
+      setSystemCheck(result);
+      setCheckError('');
+    } catch (error) {
+      setCheckError(error instanceof Error ? error.message : 'Unable to verify installation directory');
+    }
+  };
 
   const handleChoose = async () => {
     setIsChoosing(true);
     const result = await window.installer.installer.chooseDirectory();
     if (!result.cancelled && result.path) {
       setInstallDir(result.path);
+      await checkInstallDir(result.path);
     }
     setIsChoosing(false);
   };
@@ -32,6 +44,7 @@ export function InstallLocationStep() {
               type="text"
               value={installDir}
               onChange={e => setInstallDir(e.target.value)}
+              onBlur={() => { void checkInstallDir(installDir); }}
               style={styles.pathInput}
             />
             <button onClick={handleChoose} disabled={isChoosing} style={styles.browseBtn}>
@@ -39,6 +52,10 @@ export function InstallLocationStep() {
             </button>
           </div>
         </div>
+        {checkError && <p style={styles.errorText}>{checkError}</p>}
+        {systemCheck && !systemCheck.passes && (
+          <p style={styles.errorText}>{systemCheck.issues.join(' ')}</p>
+        )}
 
         <div style={styles.infoBox}>
           <div style={styles.infoTitle}>Installation Notes</div>
@@ -53,7 +70,7 @@ export function InstallLocationStep() {
 
       <div style={styles.footer}>
         <button onClick={prevStep} style={styles.backBtn}>← Back</button>
-        <button onClick={nextStep} style={styles.nextBtn}>Next →</button>
+        <button onClick={nextStep} disabled={!systemCheck?.passes || Boolean(checkError)} style={{ ...styles.nextBtn, opacity: systemCheck?.passes && !checkError ? 1 : 0.5 }}>Next →</button>
       </div>
     </div>
   );
@@ -77,6 +94,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '10px 16px', border: '1px solid #2A2A4A', borderRadius: 6,
     backgroundColor: '#1A1A30', color: '#AAA', fontSize: 12, cursor: 'pointer',
   },
+  errorText: { fontSize: 12, color: '#FF6B6B', margin: '8px 0' },
   infoBox: {
     padding: '16px', border: '1px solid #1E1E3A', borderRadius: 8,
     backgroundColor: '#12122A',
