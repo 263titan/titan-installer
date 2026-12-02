@@ -44,7 +44,7 @@ export interface InstallerBridgeApi {
     onProgress: (callback: (progress: {
       componentId: string; componentName: string; phase: string;
       progressPercent: number; bytesDownloaded: number; totalBytes: number; error?: string;
-    }) => void) => void;
+    }) => void) => () => void;
   };
   system: {
     getInfo: () => Promise<{ version: string; platform: string; arch: string }>;
@@ -71,7 +71,9 @@ const api: InstallerBridgeApi = {
     setupService: (opts) => ipcRenderer.invoke('installer:setup-service', opts),
     getCliFlags: () => ipcRenderer.invoke('installer:get-cli-flags'),
     onProgress: (callback) => {
-      ipcRenderer.on('installer:progress', (_event, progress) => callback(progress));
+      const listener = (_event: Electron.IpcRendererEvent, progress: Parameters<typeof callback>[0]) => callback(progress);
+      ipcRenderer.on('installer:progress', listener);
+      return () => ipcRenderer.removeListener('installer:progress', listener);
     },
   },
   system: {
