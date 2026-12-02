@@ -37,6 +37,8 @@ export interface SystemCheckResult {
   cpuModel: string;
   diskSpaceGB: number;
   diskFreeGB: number;
+  nodeVersion: string;
+  electronVersion: string;
   passes: boolean;
   issues: string[];
   warnings: string[];
