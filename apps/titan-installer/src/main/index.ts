@@ -553,8 +553,12 @@ app.on('web-contents-created', (_event, contents) => {
     let allowed = false;
     try {
       const target = new URL(url);
-      allowed = target.protocol === 'file:' ||
-        (configuredDevOrigin !== null && target.origin === configuredDevOrigin);
+      if (target.protocol === 'file:') {
+        const expectedRenderer = path.resolve(path.join(__dirname, '../renderer/index.html'));
+        allowed = path.resolve(fileURLToPath(target)) === expectedRenderer;
+      } else {
+        allowed = configuredDevOrigin !== null && target.origin === configuredDevOrigin;
+      }
     } catch {
       allowed = false;
     }
