@@ -59,7 +59,7 @@ export function LicenseStep() {
           </div>
         </div>
         <div style={styles.footer}>
-          <button onClick={nextStep} style={styles.nextBtn}>Next →</button>
+          <button onClick={nextStep} disabled={!licenseValid} style={{ ...styles.nextBtn, opacity: licenseValid ? 1 : 0.5 }}>Next →</button>
         </div>
       </div>
     );
