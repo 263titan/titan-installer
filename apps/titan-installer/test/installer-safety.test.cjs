@@ -40,3 +40,14 @@ test("navigation uses exact URL origins rather than localhost prefix matching", 
   assert.match(source, /target\.origin === configuredDevOrigin/);
   assert.doesNotMatch(source, /url\.startsWith\('http:\/\/localhost'\)/);
 });
+
+test("renderer never marks an unavailable trial as a valid license", async () => {
+  const licenseSource = await readFile(
+    path.join(__dirname, "../src/renderer/steps/LicenseStep.tsx"),
+    "utf8"
+  );
+  assert.match(licenseSource, /if \(result\.valid\) setLicenseValid\(true\)/);
+  assert.match(licenseSource, /setError\(result\.error \?\?/);
+  assert.doesNotMatch(licenseSource, /await window\.installer\.installer\.skipLicense\(\);\s*setLicenseValid\(true\)/);
+  assert.match(licenseSource, /Trial activation is currently unavailable/);
+});
