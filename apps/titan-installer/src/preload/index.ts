@@ -28,7 +28,7 @@ export interface InstallerBridgeApi {
     activateLicense: (opts: { licenseKey: string }) => Promise<{
       valid: boolean; licenseId: string; type: string; expiresAt: string; seats: number; error?: string;
     }>;
-    skipLicense: () => Promise<{ valid: boolean; type: string; licenseId: string; expiresAt: null; seats: number }>;
+    skipLicense: () => Promise<{ valid: boolean; type: string; licenseId: string; expiresAt: string; seats: number; error?: string }>;
     discoverDevices: () => Promise<{ devices: Array<{
       id: string; name: string; vendor: string; model: string; type: string;
       protocol: string; address: string; status: string;
