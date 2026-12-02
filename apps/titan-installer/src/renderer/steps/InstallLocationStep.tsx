@@ -21,12 +21,18 @@ export function InstallLocationStep() {
 
   const handleChoose = async () => {
     setIsChoosing(true);
-    const result = await window.installer.installer.chooseDirectory();
-    if (!result.cancelled && result.path) {
-      setInstallDir(result.path);
-      await checkInstallDir(result.path);
+    setCheckError('');
+    try {
+      const result = await window.installer.installer.chooseDirectory();
+      if (!result.cancelled && result.path) {
+        setInstallDir(result.path);
+        await checkInstallDir(result.path);
+      }
+    } catch (error) {
+      setCheckError(error instanceof Error ? error.message : 'Unable to choose installation directory');
+    } finally {
+      setIsChoosing(false);
     }
-    setIsChoosing(false);
   };
 
   return (
