@@ -8,11 +8,13 @@ export function InstallLocationStep() {
   const { installDir, setInstallDir, systemCheck, setSystemCheck, nextStep, prevStep } = useInstallerStore();
   const [isChoosing, setIsChoosing] = useState(false);
   const [checkError, setCheckError] = useState('');
+  const [validatedInstallDir, setValidatedInstallDir] = useState(installDir);
 
   const checkInstallDir = async (dir: string) => {
     try {
       const result = await window.installer.installer.systemCheck(dir);
       setSystemCheck(result);
+      setValidatedInstallDir(dir);
       setCheckError('');
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : 'Unable to verify installation directory');
@@ -49,7 +51,7 @@ export function InstallLocationStep() {
             <input
               type="text"
               value={installDir}
-              onChange={e => setInstallDir(e.target.value)}
+              onChange={e => { setInstallDir(e.target.value); setCheckError(''); }}
               onBlur={() => { void checkInstallDir(installDir); }}
               style={styles.pathInput}
             />
@@ -76,7 +78,7 @@ export function InstallLocationStep() {
 
       <div style={styles.footer}>
         <button onClick={prevStep} style={styles.backBtn}>← Back</button>
-        <button onClick={nextStep} disabled={!systemCheck?.passes || Boolean(checkError)} style={{ ...styles.nextBtn, opacity: systemCheck?.passes && !checkError ? 1 : 0.5 }}>Next →</button>
+        <button onClick={nextStep} disabled={!systemCheck?.passes || Boolean(checkError) || validatedInstallDir !== installDir} style={{ ...styles.nextBtn, opacity: systemCheck?.passes && !checkError && validatedInstallDir === installDir ? 1 : 0.5 }}>Next →</button>
       </div>
     </div>
   );
