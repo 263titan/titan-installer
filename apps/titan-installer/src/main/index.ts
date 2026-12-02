@@ -18,7 +18,7 @@ const log = createLogger('installer:main');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function normalizeInstallDir(value: unknown): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 4096 || value.includes("\\0")) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096 || value.includes("\0")) {
     throw new TypeError("Install directory must be a valid absolute path");
   }
   if (!path.isAbsolute(value)) {
@@ -505,8 +505,18 @@ app.whenReady().then(async () => {
   const args = process.argv.slice(2);
   if (args.includes('--silent') || args.includes('-s')) {
     log.info('Silent install mode detected');
-    const installDir = args.find(a => a.startsWith('--dir='))?.split('=')[1]
-      ?? path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
+    let installDir: string;
+    try {
+      const requestedDir = args.find(a => a.startsWith('--dir='))?.slice('--dir='.length);
+      installDir = normalizeInstallDir(
+        requestedDir ?? path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite'),
+      );
+    } catch (error) {
+      process.exitCode = 1;
+      log.error('Silent install rejected an invalid destination directory', error instanceof Error ? error : new Error(String(error)));
+      app.quit();
+      return;
+    }
     const components = AVAILABLE_COMPONENTS.filter(c => c.selected);
 
     const result = await installComponents(components, installDir, (progress) => {
@@ -554,7 +564,9 @@ app.on('web-contents-created', (_event, contents) => {
   contents.setWindowOpenHandler(({ url }) => {
     try {
       const target = new URL(url);
-      if (target.protocol === 'https:') void shell.openExternal(target.toString());
+      if (target.protocol === 'https:' && !target.username && !target.password) {
+        void shell.openExternal(target.toString());
+      }
     } catch {
       log.warn('Blocked malformed external navigation URL');
     }
