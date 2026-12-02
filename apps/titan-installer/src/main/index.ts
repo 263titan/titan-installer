@@ -10,6 +10,7 @@ import {
 import path from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
+import { existsSync, statfsSync } from 'node:fs';
 import { createLogger, TITAN_VERSION } from '@titan/common';
 
 const log = createLogger('installer:main');
@@ -148,7 +149,37 @@ export interface SystemCheck {
   warnings: string[];
 }
 
-function performSystemCheck(): SystemCheck {
+function getDefaultInstallDir(): string {
+  if (process.platform === 'win32') {
+    return path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
+  }
+  if (process.platform === 'darwin') return '/Applications/Titan Production Suite';
+  return path.join(os.homedir(), '.titan');
+}
+
+function getDiskSpace(targetDir: string): { totalGB: number; freeGB: number } | null {
+  let probePath = path.resolve(targetDir);
+  while (!existsSync(probePath)) {
+    const parent = path.dirname(probePath);
+    if (parent === probePath) return null;
+    probePath = parent;
+  }
+
+  try {
+    const stats = statfsSync(probePath);
+    const totalBytes = stats.blocks * stats.bsize;
+    const freeBytes = stats.bavail * stats.bsize;
+    if (!Number.isFinite(totalBytes) || !Number.isFinite(freeBytes) || totalBytes <= 0 || freeBytes < 0) return null;
+    return {
+      totalGB: Math.round(totalBytes / (1024 ** 3) * 10) / 10,
+      freeGB: Math.round(freeBytes / (1024 ** 3) * 10) / 10,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function performSystemCheck(installDir = getDefaultInstallDir()): SystemCheck {
   const issues: string[] = [];
   const warnings: string[] = [];
 
@@ -186,17 +217,18 @@ function performSystemCheck(): SystemCheck {
     }
   }
 
-  // Disk space (estimated, rough check)
-  // Node.js os doesn't expose disk space directly; we use a heuristic
-  const estimatedDiskFreeGB = 50; // Placeholder â€” real impl uses platform-specific APIs
-
+  // Query the filesystem containing the target install directory. If the
+  // directory does not exist yet, walk to its nearest existing parent.
+  const diskSpace = getDiskSpace(installDir);
   const totalSizeBytes = AVAILABLE_COMPONENTS
     .filter(c => c.selected)
     .reduce((sum, c) => sum + c.sizeBytes, 0);
   const requiredGB = Math.ceil(totalSizeBytes / (1024 ** 3) * 10) / 10;
 
-  if (estimatedDiskFreeGB < requiredGB) {
-    issues.push(`Insufficient disk space: ~${requiredGB} GB needed, estimated ${estimatedDiskFreeGB} GB available`);
+  if (diskSpace && diskSpace.freeGB < requiredGB) {
+    issues.push(`Insufficient disk space: ${requiredGB} GB needed, ${diskSpace.freeGB} GB available`);
+  } else if (!diskSpace) {
+    warnings.push('Available disk space could not be verified for the installation directory.');
   }
 
   return {
@@ -208,8 +240,8 @@ function performSystemCheck(): SystemCheck {
     freeMemoryGB: freeMemGB,
     cpuCores: cpus.length,
     cpuModel,
-    diskSpaceGB: estimatedDiskFreeGB + requiredGB,
-    diskFreeGB: estimatedDiskFreeGB,
+    diskSpaceGB: diskSpace?.totalGB ?? null,
+    diskFreeGB: diskSpace?.freeGB ?? null,
     nodeVersion: process.versions.node,
     electronVersion: process.versions.electron,
     passes: issues.length === 0,
@@ -361,20 +393,12 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ System check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  handleTrustedIpc('installer:system-check', () => {
-    return performSystemCheck();
+  handleTrustedIpc('installer:system-check', (_event, targetDir?: unknown) => {
+    return performSystemCheck(targetDir === undefined ? getDefaultInstallDir() : normalizeInstallDir(targetDir));
   });
 
   // â”€â”€ Installation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  handleTrustedIpc('installer:get-install-dir', () => {
-    if (process.platform === 'win32') {
-      return path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Titan Production Suite');
-    } else if (process.platform === 'darwin') {
-      return '/Applications/Titan Production Suite';
-    } else {
-      return path.join(os.homedir(), '.titan');
-    }
-  });
+  handleTrustedIpc('installer:get-install-dir', () => getDefaultInstallDir());
 
   handleTrustedIpc('installer:set-install-dir', (_event, dir: unknown) => {
     return { installDir: normalizeInstallDir(dir) };
