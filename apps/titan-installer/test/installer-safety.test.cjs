@@ -67,3 +67,15 @@ test("custom install location is rechecked before the wizard can advance", async
   assert.match(locationSource, /systemCheck\(dir\)/);
   assert.match(locationSource, /disabled=\{!systemCheck\?\.passes/);
 });
+
+test("install destinations reject NUL bytes and silent mode uses the same validation", async () => {
+  source ??= await readFile(sourcePath, "utf8");
+  assert.match(source, /value\.includes\("\\0"\)/);
+  assert.match(source, /installDir = normalizeInstallDir\(/);
+  assert.match(source, /Silent install rejected an invalid destination directory/);
+});
+
+test("external windows reject credential-bearing HTTPS URLs", async () => {
+  source ??= await readFile(sourcePath, "utf8");
+  assert.match(source, /target\.protocol === 'https:' && !target\.username && !target\.password/);
+});
