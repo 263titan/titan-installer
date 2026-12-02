@@ -16,6 +16,36 @@ const log = createLogger('installer:main');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+function normalizeInstallDir(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096 || value.includes("\\0")) {
+    throw new TypeError("Install directory must be a valid absolute path");
+  }
+  if (!path.isAbsolute(value)) {
+    throw new TypeError("Install directory must be an absolute path");
+  }
+  const normalized = path.resolve(value);
+  if (normalized === path.parse(normalized).root) {
+    throw new TypeError("A filesystem root cannot be used as the install directory");
+  }
+  return normalized;
+}
+
+function validateComponentSelection(value: unknown): Record<string, boolean> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("Component selection must be an object");
+  }
+  const selection = value as Record<string, unknown>;
+  const optionalIds = new Set(AVAILABLE_COMPONENTS.filter((component) => !component.required).map((component) => component.id));
+  const normalized: Record<string, boolean> = {};
+  for (const [id, selected] of Object.entries(selection)) {
+    if (!optionalIds.has(id) || typeof selected !== "boolean") {
+      throw new TypeError("Component selection contains an unknown component or invalid value");
+    }
+    normalized[id] = selected;
+  }
+  return normalized;
+}
+
 /**
  * Restrict privileged IPC to the top-level renderer owned by this window.
  * File builds must originate from the packaged renderer entrypoint; dev builds
@@ -320,10 +350,11 @@ function registerIpcHandlers(): void {
     return { components: AVAILABLE_COMPONENTS };
   });
 
-  handleTrustedIpc('installer:set-components', (_event, selected: Record<string, boolean>) => {
+  handleTrustedIpc('installer:set-components', (_event, selected: unknown) => {
+    const validatedSelection = validateComponentSelection(selected);
     for (const comp of AVAILABLE_COMPONENTS) {
-      if (!comp.required && comp.id in selected) {
-        comp.selected = selected[comp.id]!;
+      if (!comp.required && comp.id in validatedSelection) {
+        comp.selected = validatedSelection[comp.id]!;
       }
     }
     return { components: AVAILABLE_COMPONENTS };
@@ -345,8 +376,8 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handleTrustedIpc('installer:set-install-dir', (_event, dir: string) => {
-    return { installDir: dir };
+  handleTrustedIpc('installer:set-install-dir', (_event, dir: unknown) => {
+    return { installDir: normalizeInstallDir(dir) };
   });
 
   handleTrustedIpc('installer:choose-directory', async () => {
@@ -358,7 +389,8 @@ function registerIpcHandlers(): void {
     return { path: result.filePaths[0] };
   });
 
-  handleTrustedIpc('installer:install', async (_event, { installDir }: { installDir: string }) => {
+  handleTrustedIpc('installer:install', async (_event, options: { installDir: unknown }) => {
+    const installDir = normalizeInstallDir(options?.installDir);
     const components = AVAILABLE_COMPONENTS.filter(c => c.selected);
 
     const result = await installComponents(components, installDir, (progress) => {
@@ -394,8 +426,8 @@ function registerIpcHandlers(): void {
   });
 
   // â”€â”€ Service setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  handleTrustedIpc('installer:setup-service', async (_event, { installDir }: { installDir: string }) => {
-    return setupDaemon(installDir);
+  handleTrustedIpc('installer:setup-service', async (_event, options: { installDir: unknown }) => {
+    return setupDaemon(normalizeInstallDir(options?.installDir));
   });
 
   // â”€â”€ CLI flags â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -424,8 +456,16 @@ function registerIpcHandlers(): void {
     arch: process.arch,
   }));
 
-  handleTrustedIpc('system:open-external', async (_event, url: string) => {
-    if (url.startsWith('https://')) await shell.openExternal(url);
+  handleTrustedIpc('system:open-external', async (_event, value: unknown) => {
+    if (typeof value !== 'string' || value.length > 2048) return;
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:' && !url.username && !url.password) {
+        await shell.openExternal(url.toString());
+      }
+    } catch {
+      log.warn('Blocked malformed external URL');
+    }
   });
 
   // â”€â”€ Window â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
